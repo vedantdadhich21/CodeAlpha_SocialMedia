@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="ConnectAlpha — A mini social media platform to connect, share posts, and follow people." />
+  <title>ConnectAlpha — Feed</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <div class="app-layout">
+    <aside class="sidebar" id="sidebar"></aside>
+
+    <main class="main-feed">
+      <div class="feed-header">
+        <h2>Home</h2>
+      </div>
+
+      <!-- Composer -->
+      <div class="composer" id="composer" style="display:none">
+        <div id="composer-avatar"></div>
+        <div class="composer-input">
+          <textarea class="composer-textarea" id="post-content" placeholder="What's on your mind?" maxlength="500" rows="3"></textarea>
+          <div class="form-group" style="display:none" id="img-field">
+            <input type="url" id="post-image" placeholder="Image URL (optional)" />
+          </div>
+          <div class="composer-footer">
+            <div style="display:flex;gap:0.75rem;align-items:center">
+              <button class="action-btn" onclick="document.getElementById('img-field').style.display = document.getElementById('img-field').style.display === 'none' ? 'flex' : 'none'" title="Add image">🖼️</button>
+              <span class="char-count" id="char-count">0/500</span>
+            </div>
+            <button class="btn btn-primary btn-sm" id="post-btn">Post</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Feed -->
+      <div id="feed-posts">
+        <div style="padding:2rem;text-align:center">
+          <div class="skeleton" style="height:150px;margin-bottom:1rem"></div>
+          <div class="skeleton" style="height:150px;margin-bottom:1rem"></div>
+          <div class="skeleton" style="height:150px"></div>
+        </div>
+      </div>
+    </main>
+
+    <aside class="right-panel" id="right-panel">
+      <div class="widget" id="suggestions-widget">
+        <div class="widget-header">People you may know</div>
+        <div class="widget-body" id="suggestions-list">Loading...</div>
+      </div>
+    </aside>
+  </div>
+
+  <script src="/js/app.js"></script>
+  <script>
+    let currentUser = null;
+    let posts = [];
+
+    async function init() {
+      if (!auth.requireAuth()) return;
+      currentUser = auth.getUser();
+      renderSidebar('feed');
+      setupComposer();
+      await loadFeed();
+      await loadSuggestions();
+    }
+
+    function setupComposer() {
+      const composer = document.getElementById('composer');
+      composer.style.display = 'flex';
+      document.getElementById('composer-avatar').innerHTML = renderAvatar(currentUser);
+
+      const textarea = document.getElementById('post-content');
+      const charCount = document.getElementById('char-count');
+      textarea.addEventListener('input', () => {
+        const len = textarea.value.length;
+        charCount.textContent = `${len}/500`;
+        charCount.className = `char-count${len > 450 ? (len > 499 ? ' over' : ' warn') : ''}`;
+      });
+
+      document.getElementById('post-btn').addEventListener('click', async () => {
+        const content = textarea.value.trim();
+        const image_url = document.getElementById('post-image').value.trim() || null;
+        if (!content) { showToast('Write something first!', 'error'); return; }
+        const btn = document.getElementById('post-btn');
+        btn.disabled = true; btn.textContent = 'Posting...';
+        try {
+          const post = await api.createPost({ content, image_url });
+          textarea.value = ''; charCount.textContent = '0/500';
+          document.getElementById('post-image').value = '';
+          posts.unshift(post);
+          document.getElementById('feed-posts').innerHTML = posts.map(p => renderPost(p)).join('');
+          bindPostEvents();
+          showToast('Post published! ✨', 'success');
+        } catch (e) { showToast(e.message, 'error'); }
+        finally { btn.disabled = false; btn.textContent = 'Post'; }
+      });
+    }
+
+    async function loadFeed() {
+      const feedEl = document.getElementById('feed-posts');
+      try {
+        posts = await api.getFeed();
+        if (!posts.length) {
+          feedEl.innerHTML = `<div class="empty-state"><div class="icon">👋</div><h3>Your feed is empty</h3><p>Follow people or post something to get started!</p><a href="/explore.html" class="btn btn-primary" style="margin-top:1rem">Explore</a></div>`;
+          return;
+        }
+        feedEl.innerHTML = posts.map(p => renderPost(p)).join('');
+        bindPostEvents();
+      } catch (e) {
+        feedEl.innerHTML = `<div class="empty-state"><div class="icon">⚠️</div><h3>${e.message}</h3></div>`;
+      }
+    }
+
+    function renderPost(p) {
+      const isOwn = currentUser && p.user_id === currentUser.id;
+      const liked = p.is_liked > 0;
+      return `
+        <div class="post-card" id="post-${p.id}" data-id="${p.id}">
+          <div class="post-header">
+            <div class="post-user-info">
+              <div style="cursor:pointer" onclick="window.location.href='/profile.html?u=${p.username}'">${renderAvatar(p)}</div>
+              <div>
+                <div class="post-username" onclick="window.location.href='/profile.html?u=${p.username}'">@${p.username}</div>
+                <div class="post-time">${timeAgo(p.created_at)}</div>
+              </div>
+            </div>
+            ${isOwn ? `<button class="action-btn delete-btn" data-action="delete" data-id="${p.id}">🗑️</button>` : ''}
+          </div>
+          <div class="post-content">${escapeHtml(p.content)}</div>
+          ${p.image_url ? `<img class="post-image" src="${p.image_url}" alt="Post image" onerror="this.style.display='none'" />` : ''}
+          <div class="post-actions">
+            <button class="action-btn ${liked ? 'liked' : ''}" data-action="like" data-id="${p.id}" data-liked="${liked}">
+              <span class="icon">${liked ? '❤️' : '🤍'}</span> <span class="like-count-${p.id}">${p.like_count}</span>
+            </button>
+            <button class="action-btn" data-action="toggle-comments" data-id="${p.id}">
+              <span class="icon">💬</span> ${p.comment_count} Comments
+            </button>
+          </div>
+          <div class="comments-section" id="comments-${p.id}" style="display:none"></div>
+        </div>`;
+    }
+
+    function bindPostEvents() {
+      document.getElementById('feed-posts').addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-action]');
+        if (!btn) return;
+        const action = btn.dataset.action;
+        const id = parseInt(btn.dataset.id);
+
+        if (action === 'like') {
+          if (!currentUser) { showToast('Login to like posts', 'error'); return; }
+          try {
+            const res = await api.likePost(id);
+            const liked = res.liked;
+            btn.className = `action-btn ${liked ? 'liked' : ''}`;
+            btn.dataset.liked = liked;
+            btn.innerHTML = `<span class="icon">${liked ? '❤️' : '🤍'}</span> <span class="like-count-${id}">${parseInt(document.querySelector(`.like-count-${id}`).textContent) + (liked ? 1 : -1)}</span>`;
+          } catch (err) { showToast(err.message, 'error'); }
+
+        } else if (action === 'delete') {
+          if (!confirm('Delete this post?')) return;
+          try {
+            await api.deletePost(id);
+            document.getElementById(`post-${id}`)?.remove();
+            showToast('Post deleted.', 'info');
+          } catch (err) { showToast(err.message, 'error'); }
+
+        } else if (action === 'toggle-comments') {
+          const commentsEl = document.getElementById(`comments-${id}`);
+          if (commentsEl.style.display === 'none') {
+            commentsEl.style.display = 'block';
+            await loadComments(id, commentsEl);
+          } else {
+            commentsEl.style.display = 'none';
+          }
+        } else if (action === 'submit-comment') {
+          const input = document.getElementById(`comment-input-${id}`);
+          const content = input.value.trim();
+          if (!content) return;
+          try {
+            const comment = await api.addComment(id, content);
+            input.value = '';
+            const list = document.getElementById(`comment-list-${id}`);
+            list.insertAdjacentHTML('beforeend', renderComment(comment, id));
+          } catch (err) { showToast(err.message, 'error'); }
+        } else if (action === 'delete-comment') {
+          const postId = parseInt(btn.dataset.postId);
+          try {
+            await api.deleteComment(postId, id);
+            document.getElementById(`comment-item-${id}`)?.remove();
+          } catch (err) { showToast(err.message, 'error'); }
+        }
+      });
+
+      // Enter key for comments
+      document.getElementById('feed-posts').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && e.target.matches('.comment-input')) {
+          e.preventDefault();
+          const id = e.target.dataset.postId;
+          document.querySelector(`[data-action="submit-comment"][data-id="${id}"]`)?.click();
+        }
+      });
+    }
+
+    async function loadComments(postId, container) {
+      container.innerHTML = '<div style="padding:0.5rem;color:var(--text-muted);font-size:0.85rem">Loading comments...</div>';
+      try {
+        const post = await fetch(`/api/posts/${postId}`).then(r => r.json());
+        const comments = post.comments || [];
+        container.innerHTML = `
+          <div id="comment-list-${postId}">
+            ${comments.map(c => renderComment(c, postId)).join('') || '<div style="color:var(--text-muted);font-size:0.85rem;padding:0.5rem">No comments yet.</div>'}
+          </div>
+          ${currentUser ? `
+          <div class="comment-input-row">
+            ${renderAvatar(currentUser, 'avatar-sm')}
+            <input class="comment-input" id="comment-input-${postId}" data-post-id="${postId}" placeholder="Write a comment..." />
+            <button class="comment-submit" data-action="submit-comment" data-id="${postId}">→</button>
+          </div>` : ''}`;
+      } catch {}
+    }
+
+    function renderComment(c, postId) {
+      const isOwn = currentUser && c.user_id === currentUser.id;
+      return `
+        <div class="comment-item" id="comment-item-${c.id}">
+          ${renderAvatar(c, 'avatar-sm')}
+          <div class="comment-body">
+            <div class="comment-author" onclick="window.location.href='/profile.html?u=${c.username}'">@${c.username}</div>
+            <div class="comment-text">${escapeHtml(c.content)}</div>
+          </div>
+          ${isOwn ? `<button class="action-btn delete-btn" data-action="delete-comment" data-id="${c.id}" data-post-id="${postId}" style="font-size:0.75rem">🗑️</button>` : ''}
+        </div>`;
+    }
+
+    async function loadSuggestions() {
+      if (!currentUser) return;
+      const list = document.getElementById('suggestions-list');
+      try {
+        const suggestions = await api.getSuggestions();
+        if (!suggestions.length) { list.innerHTML = '<div style="font-size:0.85rem;color:var(--text-muted);padding:0.5rem 0">No suggestions right now.</div>'; return; }
+        list.innerHTML = suggestions.map(u => `
+          <div class="suggestion-item">
+            <div onclick="window.location.href='/profile.html?u=${u.username}'" style="cursor:pointer">${renderAvatar(u, 'avatar-sm')}</div>
+            <div class="suggestion-info">
+              <div class="suggestion-name" onclick="window.location.href='/profile.html?u=${u.username}'">@${u.username}</div>
+              <div class="suggestion-bio">${u.bio || 'No bio yet'}</div>
+            </div>
+            <button class="btn btn-outline btn-sm" onclick="followUser('${u.username}', this)">Follow</button>
+          </div>`).join('');
+      } catch {}
+    }
+
+    async function followUser(username, btn) {
+      try {
+        const res = await api.toggleFollow(username);
+        btn.textContent = res.following ? 'Unfollow' : 'Follow';
+        btn.className = res.following ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm';
+        showToast(res.following ? `Following @${username}` : `Unfollowed @${username}`, 'info');
+      } catch (err) { showToast(err.message, 'error'); }
+    }
+
+    function escapeHtml(str) {
+      const div = document.createElement('div');
+      div.appendChild(document.createTextNode(str));
+      return div.innerHTML;
+    }
+    window.followUser = followUser;
+
+    init();
+  </script>
+</body>
+</html>

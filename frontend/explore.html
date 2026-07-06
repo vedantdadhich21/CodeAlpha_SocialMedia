@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Explore — ConnectAlpha</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <div class="app-layout">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main-feed">
+      <div class="feed-header">
+        <h2>Explore</h2>
+        <div class="search-bar" style="width:250px">
+          <span class="icon">🔍</span>
+          <input type="text" id="search-input" placeholder="Search users..." />
+        </div>
+      </div>
+      <div id="search-results" style="display:none;padding:1rem 1.5rem;border-bottom:1px solid var(--border)"></div>
+      <div id="explore-posts"></div>
+    </main>
+    <aside class="right-panel" id="right-panel"></aside>
+  </div>
+
+  <script src="/js/app.js"></script>
+  <script>
+    const currentUser = auth.getUser();
+
+    async function init() {
+      renderSidebar('explore');
+      await loadExplore();
+      bindSearch();
+    }
+
+    async function loadExplore() {
+      const el = document.getElementById('explore-posts');
+      el.innerHTML = `<div style="padding:2rem"><div class="skeleton" style="height:150px;margin-bottom:1rem"></div><div class="skeleton" style="height:150px"></div></div>`;
+      try {
+        const posts = await api.getExplore(currentUser?.id);
+        if (!posts.length) { el.innerHTML = '<div class="empty-state"><div class="icon">📭</div><h3>No posts yet</h3></div>'; return; }
+        el.innerHTML = posts.map(p => renderPost(p)).join('');
+        bindPostEvents(posts);
+      } catch (e) { el.innerHTML = `<div class="empty-state"><div class="icon">⚠️</div><h3>${e.message}</h3></div>`; }
+    }
+
+    function renderPost(p) {
+      const liked = p.is_liked > 0;
+      const isOwn = currentUser && p.user_id === currentUser.id;
+      return `
+        <div class="post-card" id="post-${p.id}" data-id="${p.id}">
+          <div class="post-header">
+            <div class="post-user-info">
+              <div style="cursor:pointer" onclick="window.location.href='/profile.html?u=${p.username}'">${renderAvatar(p)}</div>
+              <div>
+                <div class="post-username" onclick="window.location.href='/profile.html?u=${p.username}'">@${p.username}</div>
+                <div class="post-time">${timeAgo(p.created_at)}</div>
+              </div>
+            </div>
+            ${isOwn ? `<button class="action-btn delete-btn" data-action="delete" data-id="${p.id}">🗑️</button>` : ''}
+          </div>
+          <div class="post-content">${p.content}</div>
+          ${p.image_url ? `<img class="post-image" src="${p.image_url}" alt="" onerror="this.style.display='none'" />` : ''}
+          <div class="post-actions">
+            <button class="action-btn ${liked ? 'liked' : ''}" data-action="like" data-id="${p.id}">
+              <span>${liked ? '❤️' : '🤍'}</span> <span class="like-count-${p.id}">${p.like_count}</span>
+            </button>
+            <button class="action-btn" data-action="toggle-comments" data-id="${p.id}">💬 ${p.comment_count}</button>
+          </div>
+          <div class="comments-section" id="comments-${p.id}" style="display:none"></div>
+        </div>`;
+    }
+
+    function bindPostEvents(posts) {
+      document.getElementById('explore-posts').addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-action]');
+        if (!btn) return;
+        const action = btn.dataset.action;
+        const id = parseInt(btn.dataset.id);
+        if (action === 'like') {
+          if (!currentUser) { showToast('Login to like posts', 'error'); return; }
+          try {
+            const res = await api.likePost(id);
+            btn.className = `action-btn ${res.liked ? 'liked' : ''}`;
+            btn.innerHTML = `<span>${res.liked ? '❤️' : '🤍'}</span> <span class="like-count-${id}">${parseInt(document.querySelector(`.like-count-${id}`).textContent) + (res.liked ? 1 : -1)}</span>`;
+          } catch {}
+        } else if (action === 'toggle-comments') {
+          const c = document.getElementById(`comments-${id}`);
+          if (c.style.display === 'none') {
+            c.style.display = 'block';
+            const res = await fetch(`/api/posts/${id}`).then(r => r.json());
+            c.innerHTML = `<div id="comment-list-${id}">${(res.comments || []).map(cm => `<div class="comment-item"><div class="comment-body"><div class="comment-author" onclick="window.location.href='/profile.html?u=${cm.username}'">@${cm.username}</div><div class="comment-text">${cm.content}</div></div></div>`).join('') || '<div style="color:var(--text-muted);font-size:0.85rem">No comments yet.</div>'}</div>${currentUser ? `<div class="comment-input-row"><input class="comment-input" id="ci-${id}" placeholder="Add comment..." /><button onclick="addComment(${id})" class="comment-submit">→</button></div>` : ''}`;
+          } else { c.style.display = 'none'; }
+        } else if (action === 'delete') {
+          if (!confirm('Delete?')) return;
+          try { await api.deletePost(id); document.getElementById(`post-${id}`)?.remove(); } catch (err) { showToast(err.message, 'error'); }
+        }
+      });
+    }
+
+    async function addComment(postId) {
+      const input = document.getElementById(`ci-${postId}`);
+      const content = input.value.trim();
+      if (!content) return;
+      try {
+        const c = await api.addComment(postId, content);
+        input.value = '';
+        document.getElementById(`comment-list-${postId}`).insertAdjacentHTML('beforeend',
+          `<div class="comment-item"><div class="comment-body"><div class="comment-author">@${c.username}</div><div class="comment-text">${c.content}</div></div></div>`);
+      } catch (err) { showToast(err.message, 'error'); }
+    }
+    window.addComment = addComment;
+
+    function bindSearch() {
+      let timer;
+      document.getElementById('search-input').addEventListener('input', async (e) => {
+        clearTimeout(timer);
+        const q = e.target.value.trim();
+        if (!q) { document.getElementById('search-results').style.display = 'none'; return; }
+        timer = setTimeout(async () => {
+          try {
+            const users = await api.searchUsers(q);
+            const el = document.getElementById('search-results');
+            el.style.display = 'block';
+            el.innerHTML = users.length ? users.map(u => `
+              <div class="suggestion-item">
+                ${renderAvatar(u, 'avatar-sm')}
+                <div class="suggestion-info">
+                  <div class="suggestion-name" onclick="window.location.href='/profile.html?u=${u.username}'">@${u.username}</div>
+                  <div class="suggestion-bio">${u.bio || ''}</div>
+                </div>
+              </div>`).join('') : '<div style="color:var(--text-muted)">No users found.</div>';
+          } catch {}
+        }, 300);
+      });
+    }
+
+    init();
+  </script>
+</body>
+</html>

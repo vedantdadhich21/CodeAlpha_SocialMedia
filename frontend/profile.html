@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Profile — ConnectAlpha</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <div class="app-layout">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main-feed">
+      <div class="feed-header">
+        <button onclick="history.back()" class="btn btn-outline btn-sm">← Back</button>
+      </div>
+      <div id="profile-section"></div>
+      <div id="profile-posts"></div>
+    </main>
+    <aside class="right-panel"></aside>
+  </div>
+
+  <script src="/js/app.js"></script>
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const username = params.get('u');
+    const currentUser = auth.getUser();
+    let profileData = null;
+
+    async function init() {
+      renderSidebar('profile');
+      if (!username) { window.location.href = '/'; return; }
+      await loadProfile();
+    }
+
+    async function loadProfile() {
+      try {
+        profileData = await api.getProfile(username);
+        document.title = `@${profileData.username} — ConnectAlpha`;
+        renderProfileHeader(profileData);
+        await loadUserPosts();
+      } catch (e) {
+        document.getElementById('profile-section').innerHTML = `<div class="empty-state"><div class="icon">👤</div><h3>User not found</h3></div>`;
+      }
+    }
+
+    async function renderProfileHeader(p) {
+      let isFollowing = false;
+      if (currentUser && currentUser.id !== p.id) {
+        try { const s = await api.getFollowStatus(p.username); isFollowing = s.following; } catch {}
+      }
+      const isOwn = currentUser && currentUser.id === p.id;
+
+      document.getElementById('profile-section').innerHTML = `
+        <div class="profile-cover" style="background:linear-gradient(135deg, ${p.avatar_color}, #1a1a2e)"></div>
+        <div class="profile-info">
+          <div class="profile-avatar-wrap">
+            <div class="avatar avatar-xl" style="background:${p.avatar_color};border:4px solid var(--bg)">${p.username[0].toUpperCase()}</div>
+            ${isOwn ? `<button class="btn btn-outline btn-sm" onclick="showEditBio()">Edit Profile</button>` : `
+              <button class="btn ${isFollowing ? 'btn-outline' : 'btn-primary'} btn-sm" id="follow-btn" onclick="toggleFollow()">
+                ${isFollowing ? 'Unfollow' : 'Follow'}
+              </button>`}
+          </div>
+          <h1 style="font-size:1.4rem;font-weight:800">@${p.username}</h1>
+          <div id="bio-display" style="color:var(--text-muted);margin:0.5rem 0;font-size:0.92rem">${p.bio || '<span style="color:var(--text-muted);font-style:italic">No bio yet</span>'}</div>
+          <div style="font-size:0.8rem;color:var(--text-muted)">Joined ${new Date(p.created_at).toLocaleDateString('en-US', { year:'numeric', month:'long' })}</div>
+          <div class="profile-stats">
+            <div class="profile-stat">
+              <div class="profile-stat-num">${p.post_count}</div>
+              <div class="profile-stat-label">Posts</div>
+            </div>
+            <div class="profile-stat" onclick="showFollowers()">
+              <div class="profile-stat-num" id="follower-count">${p.follower_count}</div>
+              <div class="profile-stat-label">Followers</div>
+            </div>
+            <div class="profile-stat" onclick="showFollowing()">
+              <div class="profile-stat-num">${p.following_count}</div>
+              <div class="profile-stat-label">Following</div>
+            </div>
+          </div>
+          <div id="bio-edit" style="display:none;margin-top:1rem;max-width:400px">
+            <textarea id="bio-input" rows="3" placeholder="Tell us about yourself..." style="margin-bottom:0.75rem">${currentUser?.bio || ''}</textarea>
+            <div style="display:flex;gap:0.5rem">
+              <button class="btn btn-primary btn-sm" onclick="saveBio()">Save</button>
+              <button class="btn btn-outline btn-sm" onclick="document.getElementById('bio-edit').style.display='none'">Cancel</button>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    async function loadUserPosts() {
+      const el = document.getElementById('profile-posts');
+      el.innerHTML = `<div style="padding:2rem"><div class="skeleton" style="height:120px;margin-bottom:1rem"></div><div class="skeleton" style="height:120px"></div></div>`;
+      try {
+        const posts = await api.getUserPosts(username, currentUser?.id);
+        if (!posts.length) { el.innerHTML = '<div class="empty-state"><div class="icon">📝</div><h3>No posts yet</h3></div>'; return; }
+        el.innerHTML = posts.map(p => `
+          <div class="post-card" id="post-${p.id}">
+            <div style="display:flex;gap:0.75rem;justify-content:space-between;margin-bottom:0.5rem">
+              <div style="font-size:0.8rem;color:var(--text-muted)">${timeAgo(p.created_at)}</div>
+              ${currentUser && p.user_id === currentUser.id ? `<button class="action-btn delete-btn" onclick="deletePost(${p.id})">🗑️</button>` : ''}
+            </div>
+            <div class="post-content">${p.content}</div>
+            ${p.image_url ? `<img class="post-image" src="${p.image_url}" alt="" onerror="this.style.display='none'" />` : ''}
+            <div class="post-actions">
+              <button class="action-btn ${p.is_liked > 0 ? 'liked' : ''}" onclick="likePost(${p.id}, this)">
+                ${p.is_liked > 0 ? '❤️' : '🤍'} ${p.like_count}
+              </button>
+              <button class="action-btn">💬 ${p.comment_count}</button>
+            </div>
+          </div>`).join('');
+      } catch {}
+    }
+
+    async function toggleFollow() {
+      if (!currentUser) { showToast('Login to follow', 'error'); return; }
+      const btn = document.getElementById('follow-btn');
+      try {
+        const res = await api.toggleFollow(profileData.username);
+        btn.textContent = res.following ? 'Unfollow' : 'Follow';
+        btn.className = `btn ${res.following ? 'btn-outline' : 'btn-primary'} btn-sm`;
+        const fc = document.getElementById('follower-count');
+        if (fc) fc.textContent = parseInt(fc.textContent) + (res.following ? 1 : -1);
+        showToast(res.following ? `Following @${profileData.username}` : `Unfollowed @${profileData.username}`, 'info');
+      } catch (err) { showToast(err.message, 'error'); }
+    }
+
+    function showEditBio() {
+      document.getElementById('bio-edit').style.display = 'block';
+      document.getElementById('bio-input').value = profileData.bio || '';
+    }
+
+    async function saveBio() {
+      const bio = document.getElementById('bio-input').value.trim();
+      try {
+        await api.updateProfile({ bio });
+        document.getElementById('bio-display').textContent = bio || 'No bio yet';
+        document.getElementById('bio-edit').style.display = 'none';
+        showToast('Profile updated!', 'success');
+      } catch (err) { showToast(err.message, 'error'); }
+    }
+
+    async function likePost(id, btn) {
+      if (!currentUser) { showToast('Login to like', 'error'); return; }
+      try {
+        const res = await api.likePost(id);
+        const count = parseInt(btn.textContent.match(/\d+/)?.[0] || 0);
+        btn.className = `action-btn ${res.liked ? 'liked' : ''}`;
+        btn.textContent = `${res.liked ? '❤️' : '🤍'} ${count + (res.liked ? 1 : -1)}`;
+      } catch {}
+    }
+
+    async function deletePost(id) {
+      if (!confirm('Delete this post?')) return;
+      try { await api.deletePost(id); document.getElementById(`post-${id}`)?.remove(); showToast('Deleted.', 'info'); } catch (err) { showToast(err.message, 'error'); }
+    }
+
+    async function showFollowers() {
+      const users = await api.getFollowers(username);
+      showUserListModal('Followers', users);
+    }
+
+    async function showFollowing() {
+      const users = await api.getFollowing(username);
+      showUserListModal('Following', users);
+    }
+
+    function showUserListModal(title, users) {
+      let modal = document.getElementById('user-modal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'user-modal';
+        modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:9999;display:flex;align-items:center;justify-content:center;padding:1rem';
+        document.body.appendChild(modal);
+      }
+      modal.innerHTML = `
+        <div style="background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-lg);width:100%;max-width:380px;max-height:80vh;overflow-y:auto">
+          <div style="padding:1rem 1.5rem;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center">
+            <h3>${title} (${users.length})</h3>
+            <button onclick="document.getElementById('user-modal').remove()" style="background:none;border:none;color:var(--text-muted);font-size:1.2rem;cursor:pointer">✕</button>
+          </div>
+          <div style="padding:1rem">
+            ${users.length ? users.map(u => `
+              <div class="suggestion-item">
+                ${renderAvatar(u, 'avatar-sm')}
+                <div class="suggestion-name" onclick="window.location.href='/profile.html?u=${u.username}';document.getElementById('user-modal').remove()" style="cursor:pointer">@${u.username}</div>
+              </div>`).join('') : '<div style="color:var(--text-muted)">No users yet.</div>'}
+          </div>
+        </div>`;
+    }
+
+    window.toggleFollow = toggleFollow;
+    window.showEditBio = showEditBio;
+    window.saveBio = saveBio;
+    window.likePost = likePost;
+    window.deletePost = deletePost;
+    window.showFollowers = showFollowers;
+    window.showFollowing = showFollowing;
+
+    init();
+  </script>
+</body>
+</html>
